@@ -9,6 +9,16 @@ import { createRequire } from 'node:module'
 import { realpathSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
+import {
+  cleanOptimizedPrompt,
+  collectConversationContext,
+  hasReferenceToken,
+  maskDraftReferences,
+  normalizeDraftReferences,
+  optimizeSystemPrompt,
+  restoreDraftReferences,
+  OPTIMIZE_MAX_DRAFT_CHARS,
+} from './lib/prompt.js'
 
 // Linked workspace bundles cannot resolve dsh's own packages; resolve from the dsh entry instead.
 // Must import() (not require()): host loads plugins via Promise.all, require(esm) races.
@@ -39,6 +49,10 @@ export const Config = z.object({
   maxInputChars: z.number().step(1).min(500).max(24000).default(6000),
   templatesEnabled: z.boolean().default(true),
   maxTemplates: z.number().step(1).min(1).max(200).default(50),
+  optimizeEnabled: z.boolean().default(true),
+  optimizeMaxOutputTokens: z.number().step(1).min(64).max(4096).default(2048),
+  optimizeTimeoutMs: z.number().step(1).min(1000).max(120000).default(30000),
+  optimizeMaxContextChars: z.number().step(1).min(0).max(24000).default(6000),
 })
 
 const ROUTE = '/api/suggestions-reply'
@@ -254,6 +268,8 @@ export async function apply(ctx, config) {
   const cache = new Map()
   /** sessionId -> { controller, timer, turn } ; one auxiliary call per session. */
   const pending = new Map()
+  /** sessionId -> AbortController ; one rewrite in flight per session. */
+  const optimizePending = new Map()
   let disposed = false
 
   const abortPending = (sessionId) => {
@@ -326,6 +342,105 @@ export async function apply(ctx, config) {
     } finally {
       clearTimeout(timer)
       if (pending.get(session.id)?.controller === controller) pending.delete(session.id)
+    }
+  }
+
+  /** Build one optimize failure with a stable code for client localization. */
+  const optimizeError = (code, message) => {
+    const error = new Error(message)
+    error.code = code
+    return error
+  }
+
+  /**
+   * Rewrite one composer draft with recent conversation context. File
+   * references are masked as opaque tokens and restored afterwards, so the
+   * model only edits the prose. This is a browser-only edit: the request never
+   * appends to the session log.
+   * @param session - session whose history supplies the context and route.
+   * @param draft - current composer text (clipboard projection).
+   * @param referenceInput - reference spans from the composer.
+   * @param phase - the composer phase observed by the caller.
+   * @param externalSignal - request lifetime; aborting it cancels the model call.
+   * @returns rewritten text, restored reference spans, and whether it changed.
+   */
+  const optimizePrompt = async (session, draft, referenceInput, phase, externalSignal) => {
+    if (!config.optimizeEnabled) throw optimizeError('DISABLED', '表达优化功能已禁用')
+    if (phase !== 'plain') throw optimizeError('PHASE', '当前输入状态不可优化')
+    const raw = typeof draft === 'string' ? draft : ''
+    const text = raw.trim()
+    if (text === '') throw optimizeError('EMPTY', '请输入要优化的内容')
+    if (text.startsWith('/')) throw optimizeError('COMMAND', '含斜杠命令的草稿不支持表达优化')
+    if (raw.length > OPTIMIZE_MAX_DRAFT_CHARS) {
+      throw optimizeError('TOO_LONG', `输入内容不能超过 ${OPTIMIZE_MAX_DRAFT_CHARS} 个字符`)
+    }
+    // Validate and mask against the untrimmed draft: reference offsets are
+    // measured in the composer's exact clipboard projection.
+    const references = normalizeDraftReferences(raw, referenceInput)
+    const masked = maskDraftReferences(raw, references)
+    const route = routeFor(session)
+    if (route === undefined) throw optimizeError('NO_ROUTE', '当前会话没有可用的模型路由')
+
+    const previous = optimizePending.get(session.id)
+    if (previous !== undefined) previous.abort()
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), config.optimizeTimeoutMs)
+    optimizePending.set(session.id, controller)
+    const onExternalAbort = () => controller.abort()
+    if (externalSignal !== undefined) {
+      if (externalSignal.aborted) {
+        clearTimeout(timer)
+        optimizePending.delete(session.id)
+        throw optimizeError('CANCELLED', '优化请求已取消')
+      }
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true })
+    }
+    try {
+      const call = await ctx.llm.prepareCall(
+        { ...route, maxTokens: config.optimizeMaxOutputTokens },
+        controller.signal,
+      )
+      let context = ''
+      try {
+        context = collectConversationContext(session.deriveMessages(), config.optimizeMaxContextChars)
+      } catch {}
+      const input = JSON.stringify({ context, draft: masked })
+      const options = {
+        ...call.config,
+        messages: [{ role: 'user', content: [{ type: 'text', text: `Rewrite the draft in this JSON:\n${input}` }] }],
+        system: optimizeSystemPrompt(),
+        sessionId: session.id,
+        purpose: 'suggestions-reply-optimize',
+        signal: controller.signal,
+      }
+      let output = ''
+      let finishKind = ''
+      for await (const chunk of call.stream(options)) {
+        if (controller.signal.aborted) break
+        if (chunk.type === 'text-delta') output += chunk.text
+        else if (chunk.type === 'finish') {
+          finishKind = chunk.reason?.kind ?? ''
+          if (finishKind === 'error') throw optimizeError('MODEL', chunk.reason.failure?.message ?? '优化请求失败')
+          if (finishKind === 'aborted') throw optimizeError('CANCELLED', '优化请求已取消')
+        }
+      }
+      if (controller.signal.aborted) throw optimizeError('TIMEOUT', '优化请求超时或已取消')
+      if (finishKind === 'max-tokens') throw optimizeError('OUTPUT_TOO_LONG', '优化结果超出长度限制，请缩短输入后重试')
+      const optimized = cleanOptimizedPrompt(output)
+      if (optimized === '') throw optimizeError('EMPTY_RESULT', '模型未返回有效内容')
+      if (references.length === 0 && hasReferenceToken(optimized) && !hasReferenceToken(text)) {
+        throw optimizeError('REF_INVENTED', '模型生成了无效的文件引用，请重试')
+      }
+      const restored = restoreDraftReferences(optimized, references)
+      return { text: restored.text, references: restored.spans, changed: restored.text !== text }
+    } catch (error) {
+      if (controller.signal.aborted) throw optimizeError('TIMEOUT', '优化请求超时或已取消')
+      if (typeof error?.code === 'string') throw error
+      throw optimizeError('MODEL', error?.message ?? '优化请求失败')
+    } finally {
+      externalSignal?.removeEventListener('abort', onExternalAbort)
+      clearTimeout(timer)
+      if (optimizePending.get(session.id) === controller) optimizePending.delete(session.id)
     }
   }
 
@@ -540,6 +655,13 @@ export async function apply(ctx, config) {
             openStream(req, res)
             return
           }
+          if (url.pathname === `${ROUTE}/features`) {
+            sendJson(res, 200, {
+              ok: true,
+              features: { optimize: config.optimizeEnabled },
+            })
+            return
+          }
           if (url.pathname !== `${ROUTE}/suggestions`) {
             sendJson(res, 404, { ok: false, error: 'unknown route' })
             return
@@ -570,15 +692,43 @@ export async function apply(ctx, config) {
           sendJson(res, 405, { ok: false, error: 'method not allowed' })
           return
         }
+        let body
+        try {
+          body = await readJsonBody(req)
+        } catch (error) {
+          // Preserve the pre-existing template-off response for malformed bodies.
+          if (!config.templatesEnabled) {
+            sendJson(res, 200, { ok: false, error: '模板功能已禁用' })
+            return
+          }
+          throw error
+        }
+        const method = typeof body?.method === 'string' ? body.method : ''
+        if (method === 'prompt.optimize') {
+          const args = body.args ?? {}
+          const sessionId = typeof args.session === 'string' ? args.session : ''
+          const session = ctx.sessions.get(sessionId)
+          if (session === undefined) {
+            sendJson(res, 200, { ok: false, error: '会话不存在或已结束', code: 'SESSION' })
+            return
+          }
+          const requestAbort = new AbortController()
+          res.once('close', () => {
+            if (!res.writableEnded) requestAbort.abort()
+          })
+          sendJson(res, 200, {
+            ok: true,
+            ...(await optimizePrompt(session, args.draft, args.references, args.phase, requestAbort.signal)),
+          })
+          return
+        }
         if (!config.templatesEnabled) {
           sendJson(res, 200, { ok: false, error: '模板功能已禁用' })
           return
         }
-        const body = await readJsonBody(req)
-        const method = typeof body?.method === 'string' ? body.method : ''
         const fn = rpcMethods[method]
         if (fn === undefined) {
-          sendJson(res, 200, { ok: false, error: `unknown method: ${method}` })
+          sendJson(res, 200, { ok: false, error: `unknown method: ${method}`, code: 'UNKNOWN_METHOD' })
           return
         }
         sendJson(res, 200, { ok: true, ...(await fn(body.args ?? {})) })
@@ -587,7 +737,11 @@ export async function apply(ctx, config) {
           try { res.end() } catch {}
           return
         }
-        sendJson(res, 200, { ok: false, error: error?.message ?? '请求失败' })
+        sendJson(res, 200, {
+          ok: false,
+          error: error?.message ?? '请求失败',
+          ...(typeof error?.code === 'string' ? { code: error.code } : {}),
+        })
       }
     },
   }), 'suggestions-reply: routes')
@@ -644,6 +798,8 @@ export async function apply(ctx, config) {
   ctx.effect(() => () => {
     disposed = true
     for (const id of [...pending.keys()]) abortPending(id)
+    for (const controller of [...optimizePending.values()]) controller.abort()
+    optimizePending.clear()
     cache.clear()
     const opening = domainPromise
     domainPromise = undefined

@@ -2,10 +2,11 @@
 
 English | [中文](README.zh.md)
 
-A [DeepSeek Harness](https://www.npmjs.com/package/@deepseek-ai/dsh) plugin that adds two conversation surfaces:
+A [DeepSeek Harness](https://www.npmjs.com/package/@deepseek-ai/dsh) plugin that adds three conversation surfaces:
 
 1. **Follow-up capsules** — 1–3 clickable follow-up messages below each completed answer, generated from the answer text and phrased in your voice. Click one to send it as an ordinary message.
 2. **Message templates** — a chip row above the composer for reusable phrases and frequent commands. Each template is configurable as *fill the input box* or *send directly* on click.
+3. **Prompt improvement** — a labeled *Improve* button with a sparkle icon at the right of the composer toolbar rewrites the current draft into a clearer, more specific, actionable prompt using the conversation context, keeps `@file` references, and replaces the draft ready to send or undo.
 
 ![Follow-up capsules below an answer and the template row above the composer](docs/screenshot.webp)
 
@@ -18,6 +19,19 @@ After a turn completes, the plugin makes one auxiliary model request that reads 
 - **Route**: the auxiliary request uses the session's current model by default; set `provider` and `model` together in the row config to pin a different route.
 - **No log pollution**: suggestions are an in-memory cache per session/turn, never written to the session log. After a restart they regenerate on demand when the latest turn is viewed.
 - **Skipped turns**: interrupted, errored, max-token, and subagent turns get no capsules. A failed or timed-out auxiliary request simply shows nothing.
+
+## Prompt improvement
+
+An **Improve** button (sparkle icon plus label) in the right side of the composer toolbar rewrites the current draft.
+
+- **Context-aware**: the Host reads the latest 8 user/assistant text messages (each capped at 1500 chars, with the total bounded by `optimizeMaxContextChars`) and sends them with the draft to the auxiliary model. Tool calls and images are not included.
+- **Expression only**: the rewrite preserves the original language and every concrete detail (paths, commands, names, numbers, constraints). It does not invent requirements, answer the request, or mention the rewrite.
+- **File references stay**: `@file` chips are replaced with opaque placeholders before the request, so the model only edits the prose between them; the placeholders are restored to the original chips at their new positions. Reference paths are never sent to the model. If the model drops or duplicates a placeholder, the improvement fails and the draft is untouched.
+- **Replace, never send**: the result only replaces the draft. A toast offers an 8-second Undo back to the pre-optimization text and references. Editing during the request cancels it, so newer input is never overwritten.
+- **Disabled cases**: empty drafts, an in-flight submission, no prompt permission, or a draft containing a slash command. Command semantics cannot be preserved through a plain-text replacement.
+- **Safe failures**: timeout, empty output, overlong output, failed reference restoration, or a model error only shows a notice; the draft stays untouched.
+- **Quoted excerpts**: transcript quote chips are not exposed by the public input state; when detected, the button asks you to remove them first instead of flattening them to plain text.
+- **Disable**: `optimizeEnabled: false` hides the button and makes the Host reject the request.
 
 ## Message templates
 
@@ -112,24 +126,33 @@ Edit the plugin row's config on its **Plugins** page, or override it in the prof
 | `maxInputChars` | `6000` | Answer-text budget fed to the auxiliary request (tail kept). |
 | `templatesEnabled` | `true` | Template row, manager popover, and agent tool. |
 | `maxTemplates` | `50` | Template count cap. |
+| `optimizeEnabled` | `true` | Prompt-improvement button and Host rewrite endpoint. |
+| `optimizeMaxOutputTokens` | `2048` | Output token cap of the rewrite request (64–4096). |
+| `optimizeTimeoutMs` | `30000` | Rewrite request deadline (ms). |
+| `optimizeMaxContextChars` | `6000` | Context text budget for the rewrite request; `0` disables history. |
 
 ## Data & privacy
 
 - The auxiliary request sends the turn's first user prompt (≤2000 chars) and the answer's final text (≤`maxInputChars`) to the session's model provider — or the route you pin. It is tagged with purpose `suggestions-reply` and is not recorded in the session log.
+- Prompt improvement sends the current draft (≤6000 chars) and recent conversation text (≤`optimizeMaxContextChars`) to the same model route, tagged with purpose `suggestions-reply-optimize`. `@file` references travel as opaque placeholders; their paths are never sent. Neither the original draft nor the rewrite is written to the session log.
 - Templates are stored locally under `$DSH_HOME/storages/`. Nothing else leaves your machine.
-- Turning the plugin off removes both surfaces and the tool; template data is retained.
+- Turning the plugin off removes all three surfaces and the tool; template data is retained.
 
 ## Limitations
 
 - Capsule quality depends on the auxiliary model; generic answers yield generic suggestions.
-- One auxiliary request per completed turn adds a small token cost (capped by `maxOutputTokens`).
+- Prompt improvement also depends on the model; it can organize a draft but cannot invent missing facts.
+- Quoted transcript excerpts are not supported by prompt improvement; the UI asks you to remove them first.
+- One auxiliary request per completed turn adds a small token cost (capped by `maxOutputTokens`); prompt improvement sends one request per click.
 - Cross-process live sync (two separate Host processes) is not provided; share one Host's Web URL instead.
 
 ## Development
 
 ```text
-index.js          Host half: projection, generation, storage domain, RPC + SSE routes, agent tool
-client.js         Client half: capsule row, template dock, manager popover
+index.js          Host half: projection, generation, prompt improvement, storage domain, RPC + SSE routes, agent tool
+client.js         Client half: capsule row, template dock, manager popover, prompt-improvement button
+lib/prompt.js     Pure text rules: rewrite prompt, output cleanup, reference masking, context trimming
+test/             Node built-in tests for the prompt-improvement rules
 cordis.patch.yml  Bundle patch (one plugin row)
 locale/           Plugin Manager display metadata (en, zh)
 icon.svg          Plugin icon
@@ -138,6 +161,7 @@ docs/             README screenshot
 
 ```bash
 node --check index.js && node --check client.js   # syntax
+node --test test/*.test.js                         # unit tests
 npm pack --dry-run                                 # verify the packed file list
 ```
 

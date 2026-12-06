@@ -1,12 +1,12 @@
 {
   "name": "dsh-suggestions-reply",
   "title": {
-    "en": "Suggestions & reply templates",
-    "zh": "追问胶囊与消息模板"
+    "en": "Suggestions, templates & prompt improvement",
+    "zh": "追问胶囊、消息模板与表达优化"
   },
   "description": {
-    "en": "Follow-up capsules below each completed answer, generated from the answer text and sent as ordinary messages on click; a reusable message-template row above the composer with per-template fill-or-send behavior, live sync across pages, and an agent management tool.",
-    "zh": "每轮回答完成后在回答下方生成 1–3 条锚定正文、用户口吻的追问胶囊，点击即作为普通消息发送；输入框上方提供常用消息模板行，每条模板可设「填入输入框」或「直接发送」，同一 Host 的多页面实时同步，Agent 可用 message_templates 工具管理。"
+    "en": "Follow-up capsules below each completed answer, sent as ordinary messages on click; a reusable message-template row above the composer with per-template fill-or-send behavior, live sync and an agent management tool; and a prompt-improvement button that rewrites the current draft with conversation context, preserves @file reference chips, never auto-sends, and offers an 8-second undo.",
+    "zh": "每轮回答完成后在回答下方生成 1–3 条锚定正文、用户口吻的追问胶囊，点击即作为普通消息发送；输入框上方提供常用消息模板行，每条模板可设「填入输入框」或「直接发送」，同一 Host 的多页面实时同步，Agent 可用 message_templates 工具管理；输入框右侧提供表达优化按钮，结合上下文改写当前草稿，保留 @文件引用芯片，不自动发送，并提供 8 秒撤销。"
   },
   "author": "夏悸",
   "homepage": "https://github.com/btboys/dsh-suggestions-reply#readme",
@@ -24,7 +24,10 @@
       "follow-up",
       "reply",
       "templates",
-      "composer"
+      "composer",
+      "prompt",
+      "rewrite",
+      "improve"
     ]
   },
   "versions": [

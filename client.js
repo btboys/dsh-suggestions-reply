@@ -51,6 +51,34 @@ window.__ModuleLoader__.load({
       fillHint: '点击填入输入框',
       sendHint: '点击作为消息发送',
       busy: '发送中，暂不可填入',
+      optimize: '优化表达',
+      optimizeAction: '优化',
+      optimizingAction: '优化中',
+      optimizeHint: '根据上下文优化当前输入（不会自动发送）',
+      optimizing: '正在优化…',
+      optimizeDone: '已优化表达',
+      optimizeUndo: '撤销',
+      optimizeNoChange: '当前表达已经足够清晰',
+      optimizeChanged: '输入内容已变化，已取消本次优化',
+      optimizeFailed: '优化失败，请稍后重试',
+      optimizeOutdated: '插件尚未加载新版本，请重载插件后重试',
+      optimizeBlocked: '含斜杠命令时暂不支持优化',
+      optimizeBlockedQuotes: '草稿含引用片段时暂不支持优化，请先移除引用',
+      optimizeDisabled: '表达优化已被关闭',
+      optimizeEmpty: '请输入要优化的内容',
+      optimizeTooLong: '输入内容过长，请缩短后重试',
+      optimizeBusy: '当前输入状态不可优化',
+      optimizeNoRoute: '当前会话没有可用的模型',
+      optimizeTimeout: '优化请求超时或已取消',
+      optimizeModelFailed: '模型请求失败，请重试',
+      optimizeEmptyResult: '模型未返回有效内容',
+      optimizeOutputTooLong: '优化结果过长，请缩短输入后重试',
+      optimizeRefInvalid: '文件引用无效，请重试',
+      optimizeRefChanged: '模型改动了文件引用，请重试',
+      optimizeRefDuplicate: '模型重复了文件引用，请重试',
+      optimizeRefFailed: '文件引用未能保留，已恢复原文字',
+      optimizeRefRestoreFailed: '文件引用恢复失败，请重试',
+      optimizeSession: '会话不存在或已结束',
     }
     const en = {
       manage: 'Manage templates',
@@ -87,6 +115,34 @@ window.__ModuleLoader__.load({
       fillHint: 'Click to fill the input box',
       sendHint: 'Click to send as a message',
       busy: 'Sending; filling is unavailable',
+      optimize: 'Improve prompt',
+      optimizeAction: 'Improve',
+      optimizingAction: 'Improving',
+      optimizeHint: 'Rewrite the current input using the conversation context (never sends)',
+      optimizing: 'Improving…',
+      optimizeDone: 'Prompt improved',
+      optimizeUndo: 'Undo',
+      optimizeNoChange: 'The current wording is already clear',
+      optimizeChanged: 'The input changed, so this improvement was cancelled',
+      optimizeFailed: 'Could not improve the prompt; try again',
+      optimizeOutdated: 'The plugin update is not loaded yet; reload the plugin and try again',
+      optimizeBlocked: 'Improvement is unavailable while the draft contains a command',
+      optimizeBlockedQuotes: 'Remove quoted excerpts before improving this draft',
+      optimizeDisabled: 'Prompt improvement is turned off',
+      optimizeEmpty: 'Enter something to improve first',
+      optimizeTooLong: 'The input is too long; shorten it and try again',
+      optimizeBusy: 'The current input state cannot be improved',
+      optimizeNoRoute: 'This session has no usable model',
+      optimizeTimeout: 'The improvement request timed out or was cancelled',
+      optimizeModelFailed: 'The model request failed; try again',
+      optimizeEmptyResult: 'The model returned no usable text',
+      optimizeOutputTooLong: 'The improved prompt is too long; shorten the input and try again',
+      optimizeRefInvalid: 'The file references are invalid; try again',
+      optimizeRefChanged: 'The model changed the file references; try again',
+      optimizeRefDuplicate: 'The model duplicated a file reference; try again',
+      optimizeRefFailed: 'The file references could not be preserved; the original wording was restored',
+      optimizeRefRestoreFailed: 'Could not restore the file references; try again',
+      optimizeSession: 'The session no longer exists or has ended',
     }
 
     const CSS = `
@@ -214,20 +270,159 @@ window.__ModuleLoader__.load({
 .sr-row-actions { display: flex; gap: 2px; flex: none; }
 .sr-empty { color: var(--dsw-alias-label-secondary); line-height: 1.6; padding: 8px 2px; }
 .sr-error { color: var(--dsw-alias-state-error-primary); margin: 6px 0 0; line-height: 1.5; }
+.sr-optimize-btn {
+  flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  height: 28px; padding: 0 9px; border-radius: 999px; cursor: pointer;
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 42%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, var(--dsw-alias-bg-layer-1));
+  color: var(--dsw-alias-brand-primary);
+  font-size: 12px; font-weight: 500; line-height: 1; font-family: inherit;
+  transition: background .15s ease, border-color .15s ease;
+}
+.sr-optimize-btn:hover:not([disabled]) {
+  border-color: var(--dsw-alias-brand-primary);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 20%, var(--dsw-alias-bg-layer-1));
+}
+.sr-optimize-btn:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
+.sr-optimize-btn[disabled] { opacity: .55; cursor: default; }
+.sr-optimize-btn .sr-optimize-label { white-space: nowrap; }
+.sr-optimize-btn .sr-spin { animation: sr-optimize-spin .9s linear infinite; }
+@keyframes sr-optimize-spin { to { transform: rotate(360deg); } }
+@media (max-width: 560px) {
+  .sr-optimize-btn { padding: 0 7px; }
+}
+.sr-optimize-toast {
+  position: fixed; z-index: 1000; display: flex; align-items: center; gap: 8px;
+  max-width: min(360px, calc(100vw - 16px)); box-sizing: border-box;
+  padding: 6px 10px; border-radius: 8px;
+  background: var(--dsw-alias-bg-overlay);
+  border: 1px solid var(--dsw-alias-border-l2);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .18);
+  color: var(--dsw-alias-label-primary); font-size: 12px; line-height: 1.5;
+}
+.sr-optimize-toast.sr-optimize-error { border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 45%, transparent); }
+.sr-optimize-toast .sr-optimize-text { min-width: 0; }
+.sr-optimize-toast .sr-optimize-undo {
+  flex: none; padding: 0; border: none; background: none; cursor: pointer;
+  color: var(--dsw-alias-brand-primary); font-size: 12px; font-family: inherit;
+}
+.sr-optimize-toast .sr-optimize-undo:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; border-radius: 4px; }
 `
 
     /* ---------------- shared RPC + template store ---------------- */
 
-    async function rpc(method, args) {
+    async function rpc(method, args, signal) {
       const res = await fetch(API, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ method, args }),
+        signal,
       })
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const data = await res.json()
-      if (!data.ok) throw new Error(data.error || '请求失败')
+      if (!data.ok) {
+        const error = new Error(data.error || '请求失败')
+        if (typeof data.code === 'string') error.code = data.code
+        throw error
+      }
       return data
+    }
+
+    /** Stable signature for the structured reference layout of one draft. */
+    function referenceSignature(occurrences) {
+      return occurrences
+        .slice()
+        .sort((a, b) => a.offset - b.offset)
+        .map((item) => `${item.offset}:${item.length}:${item.clipboardText}`)
+        .join('|')
+    }
+
+    /** Rebuild the structured draft from the Host's restored reference spans. */
+    function restoreOptimizedReferences(data, originalOccurrences) {
+      if (originalOccurrences.length === 0) return { nextDraft: data.text, optimizedSignature: '' }
+      const spans = Array.isArray(data.references) ? data.references : []
+      const invalid = () => {
+        const error = new Error('reference restore failed')
+        error.code = 'REF_RESTORE'
+        return error
+      }
+      if (spans.length !== originalOccurrences.length) throw invalid()
+      const references = spans
+        .slice()
+        .sort((a, b) => a.offset - b.offset)
+        .map((span) => {
+          const occurrence = originalOccurrences[span.index]
+          if (occurrence === undefined
+            || !Number.isInteger(span.offset)
+            || !Number.isInteger(span.length)
+            || span.offset < 0
+            || span.offset + span.length > data.text.length) {
+            throw invalid()
+          }
+          return { ...occurrence, offset: span.offset, length: span.length }
+        })
+      return {
+        nextDraft: { text: data.text, references },
+        optimizedSignature: referenceSignature(references),
+      }
+    }
+
+    /** Host error code -> client dictionary key. */
+    const OPTIMIZE_ERROR_KEYS = {
+      DISABLED: 'optimizeDisabled',
+      EMPTY: 'optimizeEmpty',
+      TOO_LONG: 'optimizeTooLong',
+      COMMAND: 'optimizeBlocked',
+      PHASE: 'optimizeBusy',
+      NO_ROUTE: 'optimizeNoRoute',
+      TIMEOUT: 'optimizeTimeout',
+      CANCELLED: 'optimizeTimeout',
+      MODEL: 'optimizeModelFailed',
+      EMPTY_RESULT: 'optimizeEmptyResult',
+      OUTPUT_TOO_LONG: 'optimizeOutputTooLong',
+      REF_FORMAT: 'optimizeRefInvalid',
+      REF_COUNT: 'optimizeRefInvalid',
+      REF_COLLISION: 'optimizeRefInvalid',
+      REF_RANGE: 'optimizeRefInvalid',
+      REF_MISMATCH: 'optimizeRefInvalid',
+      REF_MISSING: 'optimizeRefChanged',
+      REF_DUPLICATE: 'optimizeRefDuplicate',
+      REF_INVENTED: 'optimizeRefChanged',
+      REF_RESTORE: 'optimizeRefRestoreFailed',
+      SESSION: 'optimizeSession',
+      UNKNOWN_METHOD: 'optimizeOutdated',
+    }
+
+    /**
+     * Best-effort read of the persisted semantic draft. The public input state
+     * exposes reference chips but not transcript quotes, which live only in the
+     * saved DraftSnapshot. Reading the same key the composer restores from lets
+     * us refuse a rewrite that would flatten those quotes.
+     */
+    function readPersistedDraft(sessionId) {
+      try {
+        const raw = localStorage.getItem(`dsh.conversation.${sessionId}`)
+        if (raw === null) return null
+        const stored = JSON.parse(raw)
+        const draft = stored?.draft
+        if (typeof draft === 'string') return { text: draft, references: [], quotes: [] }
+        if (draft !== null && typeof draft === 'object' && typeof draft.text === 'string') return draft
+      } catch {}
+      return null
+    }
+
+    /* One feature request per page: the optimize entry disappears only when the
+       Host explicitly reports it disabled. A failed read keeps the default. */
+    let featuresPromise = null
+    function loadFeatures() {
+      featuresPromise ??= fetch(`${API}/features`, { headers: { accept: 'application/json' } })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => (data?.ok ? data.features : null))
+        .catch(() => {
+          featuresPromise = null
+          return null
+        })
+      return featuresPromise
     }
 
     const store = {
@@ -279,6 +474,11 @@ window.__ModuleLoader__.load({
 
     const sparkleIcon = h('svg', { width: 12, height: 12, viewBox: '0 0 16 16', fill: 'currentColor', 'aria-hidden': true },
       h('path', { d: 'M8 1l1.6 4.4L14 7l-4.4 1.6L8 13l-1.6-4.4L2 7l4.4-1.6L8 1z' }))
+    const optimizeIcon = h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'currentColor', 'aria-hidden': true },
+      h('path', { d: 'M6.6 1.6l1.1 3 3 1.1-3 1.1-1.1 3-1.1-3-3-1.1 3-1.1 1.1-3z' }),
+      h('path', { d: 'M12.2 8.8l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2z' }))
+    const spinnerIcon = h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', className: 'sr-spin', 'aria-hidden': true },
+      h('path', { d: 'M8 2.2a5.8 5.8 0 1 1-5.8 5.8' }))
     const gearIcon = h('svg', { width: 12, height: 12, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.4, 'aria-hidden': true },
       h('circle', { cx: 8, cy: 8, r: 2.4 }),
       h('path', { d: 'M8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.6l1.4 1.4M11 11l1.4 1.4M12.4 3.6L11 5M5 11l-1.4 1.4' }))
@@ -675,6 +875,237 @@ window.__ModuleLoader__.load({
         open && anchorRect ? h(TemplateManager, { t, anchorRect, onClose: closeManager }) : null)
     }
 
+    /* ---------------- prompt optimizer (composer toolbar) ---------------- */
+
+    function PromptOptimizer(props) {
+      const { createPortal } = require('react-dom')
+      const { sessionId, inputActions, useInput, useAccess, t } = props
+      const draft = useInput((s) => s.draft)
+      const phase = useInput((s) => s.phase)
+      const occurrences = useInput((s) => s.occurrences)
+      // File references are masked as placeholders on the Host and restored
+      // afterwards, so they survive the rewrite as chips. A slash command still
+      // cannot be represented by a plain-text replacement, so it stays inert.
+      const structured = useInput((s) =>
+        s.claim !== undefined || s.draft.trimStart().startsWith('/'))
+      const allowed = useAccess('session/prompt')
+      const [enabled, setEnabled] = useState(true)
+      const [busy, setBusy] = useState(false)
+      const [toast, setToast] = useState(null)
+      const buttonRef = useRef(null)
+      const requestRef = useRef(null)
+      const draftRef = useRef(draft)
+      const phaseRef = useRef(phase)
+      const occurrencesRef = useRef(occurrences)
+      const structuredRef = useRef(structured)
+      const verifyTimerRef = useRef(null)
+      draftRef.current = draft
+      phaseRef.current = phase
+      occurrencesRef.current = occurrences
+      structuredRef.current = structured
+
+      useEffect(() => {
+        let alive = true
+        void loadFeatures().then((features) => {
+          if (alive && features !== null) setEnabled(features.optimize !== false)
+        })
+        return () => { alive = false }
+      }, [])
+
+      useEffect(() => {
+        if (toast === null) return undefined
+        const timer = setTimeout(() => setToast(null), toast.undoSnapshot === undefined ? 4000 : 8000)
+        return () => clearTimeout(timer)
+      }, [toast])
+
+      useEffect(() => () => {
+        requestRef.current?.controller.abort()
+        requestRef.current = null
+        if (verifyTimerRef.current !== null) {
+          clearTimeout(verifyTimerRef.current)
+          verifyTimerRef.current = null
+        }
+      }, [])
+
+      // An undo control must not write while a submission owns the editor.
+      useEffect(() => {
+        if (phase !== 'plain' && toast?.undoSnapshot !== undefined) setToast(null)
+      }, [phase, toast])
+
+      // The draft or submission state changed while the model was rewriting:
+      // drop the stale result instead of overwriting newer user intent.
+      useEffect(() => {
+        const request = requestRef.current
+        if (!busy || request === null) return
+        if (draftRef.current === request.draft
+          && phaseRef.current === 'plain'
+          && !structured
+          && referenceSignature(occurrences) === request.referenceSignature) return
+        request.controller.abort()
+        requestRef.current = null
+        setBusy(false)
+        setToast({ kind: 'error', text: t('optimizeChanged') })
+      }, [draft, phase, structured, occurrences, busy, t])
+
+      if (allowed === false || !enabled) return null
+
+      /**
+       * DSH's public InputActions.setDraft is typed string-only, but the shipped
+       * SessionInputShell.setDraft accepts DraftInput (string | DraftSnapshot);
+       * that is the only path that keeps reference chips. A runtime that narrows
+       * the face throws here, and the caller reports it without persisting.
+       */
+      const writeDraft = (snapshot) => {
+        inputActions.setDraft(snapshot)
+        inputActions.persistDraft()
+      }
+
+      const optimize = async () => {
+        const original = draftRef.current
+        if (requestRef.current !== null || phaseRef.current !== 'plain' || original.trim() === '') return
+        if (structuredRef.current) return
+
+        // The input state does not expose transcript quotes; read the persisted
+        // semantic draft so a rewrite cannot silently flatten them.
+        try { inputActions.persistDraft() } catch {}
+        const persisted = readPersistedDraft(sessionId)
+        if (persisted !== null && persisted.text === original && (persisted.quotes?.length ?? 0) > 0) {
+          setToast({ kind: 'error', text: t('optimizeBlockedQuotes') })
+          return
+        }
+
+        const originalOccurrences = occurrences.slice().sort((a, b) => a.offset - b.offset)
+        const requestSignature = referenceSignature(originalOccurrences)
+        const undoSnapshot = originalOccurrences.length === 0
+          ? original
+          : { text: original, references: originalOccurrences }
+        if (verifyTimerRef.current !== null) {
+          clearTimeout(verifyTimerRef.current)
+          verifyTimerRef.current = null
+        }
+        setBusy(true)
+        setToast(null)
+        const controller = new AbortController()
+        requestRef.current = { controller, draft: original, referenceSignature: requestSignature }
+        try {
+          const data = await rpc('prompt.optimize', {
+            session: sessionId,
+            draft: original,
+            references: originalOccurrences.map(({ offset, length, clipboardText }) => ({ offset, length, clipboardText })),
+            phase: phaseRef.current,
+          }, controller.signal)
+          if (controller.signal.aborted) return
+          // Settle the request before touching the draft: the change-watcher
+          // must not treat our own replacement as newer user input.
+          if (requestRef.current?.controller === controller) requestRef.current = null
+          setBusy(false)
+          if (draftRef.current !== original
+            || phaseRef.current !== 'plain'
+            || structuredRef.current) {
+            setToast({ kind: 'error', text: t('optimizeChanged') })
+            return
+          }
+          if (data.changed !== true) {
+            setToast({ kind: 'info', text: t('optimizeNoChange') })
+            return
+          }
+          const { nextDraft, optimizedSignature } = restoreOptimizedReferences(data, originalOccurrences)
+          writeDraft(nextDraft)
+          setToast({
+            kind: 'success',
+            text: t('optimizeDone'),
+            undoSnapshot,
+            optimizedText: data.text,
+            optimizedSignature,
+          })
+          if (originalOccurrences.length > 0) {
+            // Guard the off-contract structured write: if a future runtime does
+            // not preserve the chips, restore plain text instead of leaving a
+            // corrupted draft behind.
+            verifyTimerRef.current = setTimeout(() => {
+              verifyTimerRef.current = null
+              if (draftRef.current !== data.text) return
+              if (referenceSignature(occurrencesRef.current) === optimizedSignature) return
+              try { writeDraft(original) } catch {}
+              setToast({ kind: 'error', text: t('optimizeRefFailed') })
+            }, 600)
+          }
+        } catch (error) {
+          if (!controller.signal.aborted) {
+            const message = String(error?.message ?? error)
+            const key = OPTIMIZE_ERROR_KEYS[error?.code]
+            setToast({
+              kind: 'error',
+              text: key !== undefined
+                ? t(key)
+                : message.includes('unknown method: prompt.optimize')
+                  ? t('optimizeOutdated')
+                  : message || t('optimizeFailed'),
+            })
+          }
+        } finally {
+          if (requestRef.current?.controller === controller) requestRef.current = null
+          if (!controller.signal.aborted) setBusy(false)
+        }
+      }
+
+      const undo = () => {
+        if (phaseRef.current !== 'plain' || structuredRef.current) {
+          setToast(null)
+          return
+        }
+        if (toast?.undoSnapshot !== undefined
+          && draftRef.current === toast.optimizedText
+          && referenceSignature(occurrences) === toast.optimizedSignature) {
+          try {
+            writeDraft(toast.undoSnapshot)
+          } catch {
+            setToast({ kind: 'error', text: t('optimizeFailed') })
+            return
+          }
+        }
+        setToast(null)
+      }
+
+      const toastStyle = () => {
+        const rect = buttonRef.current?.getBoundingClientRect()
+        if (rect === undefined) return { right: 16, bottom: 88 }
+        return {
+          right: Math.max(8, window.innerWidth - rect.right),
+          bottom: Math.max(8, window.innerHeight - rect.top + 8),
+        }
+      }
+
+      const disabled = busy || structured || phase !== 'plain' || draft.trim() === ''
+      const hint = busy ? t('optimizing') : structured ? t('optimizeBlocked') : t('optimizeHint')
+      return h(React.Fragment, null,
+        h('button', {
+          ref: buttonRef,
+          type: 'button',
+          className: 'sr-optimize-btn',
+          title: hint,
+          'aria-label': busy ? t('optimizing') : structured ? t('optimizeBlocked') : t('optimize'),
+          'aria-busy': busy ? 'true' : undefined,
+          disabled,
+          onClick: () => { void optimize() },
+        }, busy ? spinnerIcon : optimizeIcon,
+          h('span', { className: 'sr-optimize-label' }, busy ? t('optimizingAction') : t('optimizeAction'))),
+        toast === null ? null : createPortal(
+          h('div', {
+            className: 'sr-optimize-toast' + (toast.kind === 'error' ? ' sr-optimize-error' : ''),
+            role: toast.kind === 'error' ? 'alert' : 'status',
+            style: toastStyle(),
+          },
+            h('span', { className: 'sr-optimize-text' }, toast.text),
+            toast.undoSnapshot === undefined ? null : h('button', {
+              type: 'button',
+              className: 'sr-optimize-undo',
+              onClick: undo,
+            }, t('optimizeUndo'))),
+          document.body,
+        ))
+    }
+
     /* ---------------- plugin ---------------- */
 
     return {
@@ -702,6 +1133,12 @@ window.__ModuleLoader__.load({
           id: 'suggestions-reply-templates',
           order: 10,
         }, (props) => h(TemplatesDock, { ...props, t })))
+
+        ctx.slots.inject('conversation.input.right', () => ctx.slots.register({
+          name: 'conversation.input.right',
+          id: 'suggestions-reply-optimize',
+          order: 10,
+        }, (props) => h(PromptOptimizer, { ...props, t })))
 
         /* Register one application shortcut per hotkey-bound template through the
            host registry (conflict checks, native desktop interception, region

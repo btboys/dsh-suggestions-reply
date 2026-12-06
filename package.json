@@ -2,7 +2,7 @@
   "name": "dsh-suggestions-reply",
   "version": "0.1.8",
   "type": "module",
-  "description": "Follow-up reply capsules below each completed answer and reusable message templates above the composer.",
+  "description": "Follow-up reply capsules, reusable message templates, and context-aware prompt improvement for DeepSeek Harness.",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -18,7 +18,9 @@
     "deepseek-harness",
     "suggestions",
     "reply",
-    "templates"
+    "templates",
+    "prompt",
+    "rewrite"
   ],
   "engines": {
     "node": ">=22",
@@ -33,6 +35,7 @@
   "files": [
     "index.js",
     "client.js",
+    "lib/*.js",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
@@ -40,6 +43,9 @@
     "README.zh.md",
     "docs/screenshot.webp"
   ],
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
