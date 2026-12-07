@@ -263,6 +263,19 @@ function readJsonBody(req) {
 
 export async function apply(ctx, config) {
   const projection = await ctx.sessionProjections.register(makeProjection(config.maxInputChars))
+  /**
+   * The model picker writes `model/selection` before the first request header,
+   * so `requestHeader()` alone cannot resolve a route for a new session. Share
+   * the Agent-owned projection definition to read the pending/last-used choice
+   * through the non-deprecated handle API.
+   */
+  let modelSelection = null
+  try {
+    const { modelSelectionProjectionDefinition } = await hostImport('@deepseek-ai/dsh-agent')
+    modelSelection = await ctx.sessionProjections.register(modelSelectionProjectionDefinition)
+  } catch (error) {
+    console.warn('[suggestions-reply] model selection projection unavailable:', error?.message ?? error)
+  }
 
   /** sessionId -> { turn, suggestions } ; only the latest eligible turn is kept. */
   const cache = new Map()
@@ -282,9 +295,16 @@ export async function apply(ctx, config) {
 
   const routeFor = (session) => {
     if (config.provider && config.model) return { provider: config.provider, model: config.model }
+    try {
+      const state = modelSelection?.stateOf(session)
+      const chosen = state?.pending ?? state?.lastUsed
+      if (chosen?.provider && chosen?.model) return { provider: chosen.provider, model: chosen.model }
+    } catch {}
     const header = session.requestHeader()
     const c = header?.config
     if (c?.provider && c?.model) return { provider: c.provider, model: c.model }
+    const context = session.requestContext?.()
+    if (context?.provider && context?.model) return { provider: context.provider, model: context.model }
     return undefined
   }
 
