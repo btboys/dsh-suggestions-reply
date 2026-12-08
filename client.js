@@ -3,8 +3,10 @@
  * - conversation.chat.turnTail: 1-3 user-voice follow-up capsules below the
  *   latest completed answer; clicking one sends it as an ordinary message.
  * - conversation.input.dock: reusable message-template chips above the
- *   composer; clicking one fills the input box. A manager popover adds,
- *   edits, reorders and deletes templates.
+ *   composer; clicking one fills the input box or sends it. A manager popover
+ *   adds, edits, reorders and deletes templates; a send-mode template may bind
+ *   a model used for that one send only (the session model is restored after).
+ * - conversation.input.right: the improve-prompt button (draft rewrite only).
  */
 window.__ModuleLoader__.load({
   id: 'dsh-suggestions-reply',
@@ -79,6 +81,12 @@ window.__ModuleLoader__.load({
       optimizeRefFailed: '文件引用未能保留，已恢复原文字',
       optimizeRefRestoreFailed: '文件引用恢复失败，请重试',
       optimizeSession: '会话不存在或已结束',
+      modelLabel: '发送模型',
+      modelFollow: '跟随当前会话',
+      modelLoadFailed: '模型列表加载失败',
+      modelUnavailable: '模板绑定的模型已不可用，请在管理里更换',
+      sendModelFailed: '切换发送模型失败，未发送',
+      sendBusy: '上一次模板发送尚未结束',
     }
     const en = {
       manage: 'Manage templates',
@@ -143,6 +151,12 @@ window.__ModuleLoader__.load({
       optimizeRefFailed: 'The file references could not be preserved; the original wording was restored',
       optimizeRefRestoreFailed: 'Could not restore the file references; try again',
       optimizeSession: 'The session no longer exists or has ended',
+      modelLabel: 'Send model',
+      modelFollow: 'Follow session',
+      modelLoadFailed: 'Could not load models',
+      modelUnavailable: 'The model bound to this template is unavailable; change it in the manager',
+      sendModelFailed: 'Could not switch the send model; nothing was sent',
+      sendBusy: 'A previous template send is still running',
     }
 
     const CSS = `
@@ -288,6 +302,20 @@ window.__ModuleLoader__.load({
 .sr-optimize-btn .sr-optimize-label { white-space: nowrap; }
 .sr-optimize-btn .sr-spin { animation: sr-optimize-spin .9s linear infinite; }
 @keyframes sr-optimize-spin { to { transform: rotate(360deg); } }
+.sr-select {
+  flex: 1; min-width: 0; padding: 4px 8px; border-radius: 6px;
+  border: 1px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary); font-size: 12px; font-family: inherit; cursor: pointer;
+}
+.sr-select:focus { border-color: var(--dsw-alias-brand-primary); outline: none; }
+.sr-model-badge {
+  flex: none; padding: 1px 5px; border-radius: 4px; font-size: 10px; line-height: 1.5;
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 42%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 10%, var(--dsw-alias-bg-layer-2));
+  color: var(--dsw-alias-brand-primary); font-family: inherit; white-space: nowrap;
+  max-width: 120px; overflow: hidden; text-overflow: ellipsis;
+}
+.sr-send-error { color: var(--dsw-alias-state-error-primary); font-size: 11px; line-height: 1.5; padding: 2px 4px 0; }
 @media (max-width: 560px) {
   .sr-optimize-btn { padding: 0 7px; }
 }
@@ -326,6 +354,11 @@ window.__ModuleLoader__.load({
         throw error
       }
       return data
+    }
+
+    /** Display/select key for one provider/model route (single source of the format). */
+    function modelKey(route) {
+      return `${route.provider}/${route.model}`
     }
 
     /** Stable signature for the structured reference layout of one draft. */
@@ -595,10 +628,12 @@ window.__ModuleLoader__.load({
     function TemplateManager({ t, anchorRect, onClose }) {
       const { createPortal } = require('react-dom')
       const snap = useSyncExternalStore(store.subscribe, store.getSnapshot)
-      const [form, setForm] = useState(null) // { id?, title, text, sendMode, hotkey }
+      const [form, setForm] = useState(null) // { id?, title, text, sendMode, hotkey, model }
       const [error, setError] = useState('')
       const [hotkeyError, setHotkeyError] = useState('')
       const [busy, setBusy] = useState(false)
+      const [models, setModels] = useState(null)
+      const [modelsError, setModelsError] = useState('')
       const panelRef = useRef(null)
       const titleRef = useRef(null)
 
@@ -609,6 +644,16 @@ window.__ModuleLoader__.load({
         if (formKey !== null && titleRef.current) titleRef.current.focus()
         setHotkeyError('')
       }, [formKey])
+
+      // Load the model catalog once, lazily, the first time a form opens.
+      useEffect(() => {
+        if (formKey === null || models !== null) return undefined
+        let alive = true
+        void rpc('model.list')
+          .then((data) => { if (alive) setModels(Array.isArray(data.models) ? data.models : []) })
+          .catch(() => { if (alive) { setModels([]); setModelsError(t('modelLoadFailed')) } })
+        return () => { alive = false }
+      }, [formKey, models, t])
 
       useEffect(() => {
         managerOpen = true
@@ -696,9 +741,11 @@ window.__ModuleLoader__.load({
           setError(t('required'))
           return
         }
+        // A bound model only applies to send-mode templates; fill mode clears it.
+        const model = form.sendMode === 'send' ? (form.model ?? null) : null
         void run(async () => {
-          if (form.id) await rpc('templates.update', { id: form.id, title, text, sendMode: form.sendMode, hotkey: form.hotkey })
-          else await rpc('templates.add', { title, text, sendMode: form.sendMode, hotkey: form.hotkey })
+          if (form.id) await rpc('templates.update', { id: form.id, title, text, sendMode: form.sendMode, hotkey: form.hotkey, model })
+          else await rpc('templates.add', { title, text, sendMode: form.sendMode, hotkey: form.hotkey, model })
           setForm(null)
         })
       }
@@ -718,12 +765,15 @@ window.__ModuleLoader__.load({
             h('span', { className: 'sr-row-title-text' }, item.title),
             h('span', { className: 'sr-mode-badge' + (item.sendMode === 'send' ? ' sr-mode-send' : '') },
               item.sendMode === 'send' ? t('modeSendShort') : t('modeFillShort')),
+            item.sendMode === 'send' && item.model
+              ? h('span', { className: 'sr-model-badge', title: `${t('modelLabel')}: ${modelKey(item.model)}` }, item.model.model)
+              : null,
             item.hotkey ? h('kbd', { className: 'sr-kbd' }, item.hotkey) : null),
           h('div', { className: 'sr-row-text', title: item.text }, item.text)),
         h('div', { className: 'sr-row-actions' },
           h('button', { type: 'button', className: 'sr-icon-btn', title: t('up'), 'aria-label': t('up'), disabled: busy || index === 0, onClick: () => move(index, -1) }, upIcon),
           h('button', { type: 'button', className: 'sr-icon-btn', title: t('down'), 'aria-label': t('down'), disabled: busy || index === snap.list.length - 1, onClick: () => move(index, 1) }, downIcon),
-          h('button', { type: 'button', className: 'sr-icon-btn', title: t('edit'), 'aria-label': t('edit'), disabled: busy, onClick: () => setForm({ id: item.id, title: item.title, text: item.text, sendMode: item.sendMode === 'send' ? 'send' : 'fill', hotkey: item.hotkey ?? '' }) }, editIcon),
+          h('button', { type: 'button', className: 'sr-icon-btn', title: t('edit'), 'aria-label': t('edit'), disabled: busy, onClick: () => setForm({ id: item.id, title: item.title, text: item.text, sendMode: item.sendMode === 'send' ? 'send' : 'fill', hotkey: item.hotkey ?? '', model: item.model ?? null }) }, editIcon),
           h('button', {
             type: 'button', className: 'sr-icon-btn sr-danger', title: t('del'), 'aria-label': t('del'), disabled: busy,
             onClick: () => void run(() => rpc('templates.remove', { id: item.id })),
@@ -756,6 +806,26 @@ window.__ModuleLoader__.load({
                     className: 'sr-seg-btn' + (form.sendMode === m ? ' sr-seg-on' : ''),
                     onClick: () => setForm({ ...form, sendMode: m }),
                   }, t(m === 'fill' ? 'modeFill' : 'modeSend'))))),
+              form.sendMode === 'send' ? h('div', { className: 'sr-form-row' },
+                h('span', null, t('modelLabel')),
+                h('select', {
+                  className: 'sr-select',
+                  value: form.model ? modelKey(form.model) : '',
+                  'aria-label': t('modelLabel'),
+                  onChange: (e) => {
+                    const key = e.target.value
+                    const found = (models ?? []).find((m) => modelKey(m) === key)
+                    const keep = form.model && modelKey(form.model) === key ? form.model : null
+                    setForm({ ...form, model: found ? { provider: found.provider, model: found.model } : keep })
+                  },
+                },
+                  h('option', { value: '' }, t('modelFollow')),
+                  (models ?? []).map((m) => h('option', { key: modelKey(m), value: modelKey(m) }, m.label)),
+                  // A bound model absent from the catalog (still loading or unavailable) stays visible.
+                  form.model && !(models ?? []).some((m) => modelKey(m) === modelKey(form.model))
+                    ? h('option', { value: modelKey(form.model) }, modelKey(form.model))
+                    : null)) : null,
+              modelsError ? h('div', { className: 'sr-error', role: 'alert' }, modelsError) : null,
               h('div', { className: 'sr-form-row' },
                 h('span', null, t('hotkeyLabel')),
                 h('div', { style: { display: 'flex', gap: 4, alignItems: 'center' } },
@@ -774,7 +844,7 @@ window.__ModuleLoader__.load({
               h('div', { className: 'sr-form-actions' },
                 h('button', { type: 'button', className: 'sr-btn', onClick: () => { setForm(null); setError('') } }, t('cancel')),
                 h('button', { type: 'button', className: 'sr-btn sr-primary', disabled: busy, onClick: submitForm }, form.id ? t('save') : t('add'))))
-          : h('button', { type: 'button', className: 'sr-manage-btn', style: { marginBottom: 8 }, onClick: () => setForm({ title: '', text: '', sendMode: 'fill', hotkey: '' }) }, plusIcon, t('addTemplate')),
+          : h('button', { type: 'button', className: 'sr-manage-btn', style: { marginBottom: 8 }, onClick: () => setForm({ title: '', text: '', sendMode: 'fill', hotkey: '', model: null }) }, plusIcon, t('addTemplate')),
         !snap.loaded
           ? h('div', { className: 'sr-empty' }, t('loading'))
           : snap.list.length === 0
@@ -798,28 +868,68 @@ window.__ModuleLoader__.load({
     /* ---------------- template dock above the composer ---------------- */
 
     function TemplatesDock(props) {
-      const { inputActions, useInput, t } = props
+      const { sessionId, inputActions, useInput, t } = props
       const snap = useSyncExternalStore(store.subscribe, store.getSnapshot)
       const phase = useInput((s) => s.phase)
       const [open, setOpen] = useState(false)
       const [anchorRect, setAnchorRect] = useState(null)
+      const [sendError, setSendError] = useState('')
       const manageRef = useRef(null)
+      const sendingRef = useRef(false)
       const phaseRef = useRef(phase)
       phaseRef.current = phase
 
       useEffect(() => {
+        if (sendError === '') return undefined
+        const timer = setTimeout(() => setSendError(''), 5000)
+        return () => clearTimeout(timer)
+      }, [sendError])
+
+      /**
+       * Send a template. A send-mode template with a bound model first asks the
+       * Host to switch the session to that model for this one send; the Host
+       * restores the previous model when the turn ends. If the switch fails the
+       * message is not sent.
+       */
+      const sendTemplate = async (item) => {
+        // One switched send at a time on this page; the Host also refuses overlap.
+        if (sendingRef.current) return
+        sendingRef.current = true
+        try {
+          if (item.sendMode === 'send' && item.model != null) {
+            try {
+              await rpc('templates.beginSend', { session: sessionId, id: item.id })
+            } catch (e) {
+              setSendError(e?.code === 'MODEL_UNAVAILABLE' ? t('modelUnavailable')
+                : e?.code === 'CATALOG' ? t('modelLoadFailed')
+                  : e?.code === 'BUSY' ? t('sendBusy')
+                    : t('sendModelFailed'))
+              return
+            }
+            // The composer may have left the plain phase while the switch ran.
+            if (phaseRef.current !== 'plain') {
+              void rpc('templates.cancelSend', { session: sessionId }).catch(() => {})
+              setSendError(t('busy'))
+              return
+            }
+          }
+          inputActions.setDraft(item.text)
+          inputActions.submit()
+        } finally {
+          sendingRef.current = false
+        }
+      }
+
+      useEffect(() => {
         const sender = {
           phase: () => phaseRef.current,
-          send: (text) => {
-            inputActions.setDraft(text)
-            inputActions.submit()
-          },
+          send: (item) => { void sendTemplate(item) },
         }
         activeSender = sender
         return () => {
           if (activeSender === sender) activeSender = null
         }
-      }, [inputActions])
+      }, [inputActions, sessionId])
 
       useEffect(() => {
         void store.refresh()
@@ -841,17 +951,18 @@ window.__ModuleLoader__.load({
       const closeManager = useCallback(() => setOpen(false), [])
 
       const fill = (item) => {
+        if (item.sendMode === 'send') { void sendTemplate(item); return }
         inputActions.setDraft(item.text)
-        if (item.sendMode === 'send') inputActions.submit()
-        else inputActions.persistDraft()
+        inputActions.persistDraft()
       }
 
       const editable = phase === 'plain'
       const chips = snap.list.map((item) => {
         const send = item.sendMode === 'send'
         const hint = t(send ? 'sendHint' : 'fillHint')
+        const modelNote = send && item.model ? `（${t('modelLabel')}: ${modelKey(item.model)}）` : ''
         const title = editable
-          ? `${hint}：${item.text}${item.hotkey ? `（${item.hotkey}）` : ''}`
+          ? `${hint}：${item.text}${modelNote}${item.hotkey ? `（${item.hotkey}）` : ''}`
           : t('busy')
         return h('button', {
           key: item.id,
@@ -871,7 +982,8 @@ window.__ModuleLoader__.load({
               type: 'button', className: 'sr-manage-btn', ref: manageRef,
               title: t('manage'), 'aria-haspopup': 'dialog', 'aria-expanded': open,
               onClick: openManager,
-            }, gearIcon, snap.list.length === 0 ? t('addTemplate') : t('manage')))),
+            }, gearIcon, snap.list.length === 0 ? t('addTemplate') : t('manage'))),
+          sendError === '' ? null : h('div', { className: 'sr-send-error', role: 'alert' }, sendError)),
         open && anchorRect ? h(TemplateManager, { t, anchorRect, onClose: closeManager }) : null)
     }
 
@@ -1201,7 +1313,7 @@ window.__ModuleLoader__.load({
                     if (sender.phase() !== 'plain') return { status: 'blocked', reason: 'busy' }
                     const cur = store.getSnapshot().list.find((x) => x.id === item.id)
                     if (cur === undefined) return { status: 'pass' }
-                    return { status: 'handled', run: () => sender.send(cur.text) }
+                    return { status: 'handled', run: () => sender.send(cur) }
                   },
                 })
                 disposers.set(item.id, off)

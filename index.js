@@ -19,6 +19,18 @@ import {
   restoreDraftReferences,
   OPTIMIZE_MAX_DRAFT_CHARS,
 } from './lib/prompt.js'
+import {
+  beginSendSwitch,
+  modelOptionsFromCatalog,
+  normalizeModelSelection,
+  normalizeTemplateModel,
+  pickModelRoute,
+  sameModelRoute,
+  sendSwitchCancel,
+  sendSwitchTimeout,
+  sendSwitchTurnEnd,
+  sendSwitchTurnStart,
+} from './lib/model-switch.js'
 
 // Linked workspace bundles cannot resolve dsh's own packages; resolve from the dsh entry instead.
 // Must import() (not require()): host loads plugins via Promise.all, require(esm) races.
@@ -37,7 +49,7 @@ const { z: zod } = await hostImport('zod')
 const { defineDomain, domainTable } = await hostImport('@deepseek-ai/dsh-storage-domain')
 
 export const name = 'suggestions-reply'
-export const inject = ['webServer', 'sessions', 'sessionProjections', 'llm', 'storageDomain', 'tools', 'connection']
+export const inject = ['webServer', 'sessions', 'sessionProjections', 'llm', 'storageDomain', 'tools', 'connection', 'agents']
 
 export const Config = z.object({
   enabled: z.boolean().default(true),
@@ -184,6 +196,11 @@ const templateSpec = defineDomain({
       sendMode: zod.enum(['fill', 'send']).default('fill'),
       /** Optional global hotkey that sends this template, e.g. "Ctrl+Shift+1". */
       hotkey: zod.string().default(''),
+      /** Optional per-template send route: { provider, model } or null to follow the session. */
+      model: zod.object({
+        provider: zod.string(),
+        model: zod.string(),
+      }).nullable().default(null),
     })),
     /** One-shot marker so first-install defaults are never re-created. */
     meta: domainTable(zod.object({ seededAt: zod.number() })),
@@ -283,6 +300,8 @@ export async function apply(ctx, config) {
   const pending = new Map()
   /** sessionId -> AbortController ; one rewrite in flight per session. */
   const optimizePending = new Map()
+  /** sessionId -> { original, turn, timer } for an in-flight one-off send model switch. */
+  const temporaryModel = new Map()
   let disposed = false
 
   const abortPending = (sessionId) => {
@@ -293,19 +312,49 @@ export async function apply(ctx, config) {
     p.controller.abort()
   }
 
+  /** Drop a switch entry and its fallback timer; returns the removed entry. */
+  const dropTemporaryModel = (sessionId) => {
+    const entry = temporaryModel.get(sessionId)
+    if (entry === undefined) return undefined
+    temporaryModel.delete(sessionId)
+    clearTimeout(entry.timer)
+    return entry
+  }
+
+  /**
+   * Restore the session's pre-send model after a one-off template send.
+   * `agent.model.select` records a session selection without touching the
+   * global default model, and no-ops when the selection already matches.
+   * A failed restore leaves the session on the template model, so it is logged
+   * rather than swallowed — the README promises the switch is undone.
+   */
+  const restoreTemplateModel = (session) => {
+    const entry = dropTemporaryModel(session.id)
+    if (entry === undefined) return
+    try {
+      ctx.agents.get(session.id)?.model.select(entry.original)
+    } catch (error) {
+      console.warn(`[suggestions-reply] failed to restore model for session ${session.id}:`, error?.message ?? error)
+    }
+  }
+
   const routeFor = (session) => {
     if (config.provider && config.model) return { provider: config.provider, model: config.model }
+    let projected
     try {
       const state = modelSelection?.stateOf(session)
-      const chosen = state?.pending ?? state?.lastUsed
-      if (chosen?.provider && chosen?.model) return { provider: chosen.provider, model: chosen.model }
+      projected = state?.pending ?? state?.lastUsed
     } catch {}
-    const header = session.requestHeader()
-    const c = header?.config
-    if (c?.provider && c?.model) return { provider: c.provider, model: c.model }
+    const header = session.requestHeader()?.config
     const context = session.requestContext?.()
-    if (context?.provider && context?.model) return { provider: context.provider, model: context.model }
-    return undefined
+    // A brand-new session has no recorded selection and no request header, yet
+    // the composer model seat already shows the effective default. Resolve the
+    // same model the Agent would use: its live choice, then the deployment default.
+    let agentCurrent
+    try { agentCurrent = ctx.agents.get(session.id)?.model.current() } catch {}
+    let deploymentDefault
+    try { deploymentDefault = ctx.get('agentDefaultModel')?.currentSelection() } catch {}
+    return pickModelRoute([projected, header, context, agentCurrent, deploymentDefault])
   }
 
   const eligible = (state) =>
@@ -466,17 +515,27 @@ export async function apply(ctx, config) {
 
   ctx.on('session/event', (session, event) => {
     if (event.type === 'turn/start') {
+      // Bind the switch to the first turn that starts after it, so an unrelated
+      // later turn cannot disarm the no-start fallback or trigger the restore.
+      const entry = temporaryModel.get(session.id)
+      if (entry !== undefined) temporaryModel.set(session.id, sendSwitchTurnStart(entry, event.data.turn))
       cache.delete(session.id)
       abortPending(session.id)
       return
     }
     if (event.type !== 'turn/end') return
+    // Only the captured send turn restores the model (completed, failed or
+    // interrupted alike); an unrelated turn ending must not cut the switch short.
+    if (sendSwitchTurnEnd(temporaryModel.get(session.id), event.data.turn) === 'restore') {
+      restoreTemplateModel(session)
+    }
     if (!config.enabled || event.data.reason?.kind !== 'completed') return
     void generate(session, event.data.turn)
   })
 
   ctx.on('session/disposed', (session) => {
     cache.delete(session.id)
+    dropTemporaryModel(session.id)
     abortPending(session.id)
   })
 
@@ -557,10 +616,12 @@ export async function apply(ctx, config) {
     }
   }
 
-  const addTemplate = async ({ title, text, sendMode, hotkey } = {}) => {
+  const addTemplate = async ({ title, text, sendMode, hotkey, model } = {}) => {
     const fields = validateTemplateFields(title, text)
     const mode = normalizeMode(sendMode)
     const key = normalizeHotkey(hotkey)
+    // A bound send model only exists on send-mode templates; fill clears it.
+    const boundModel = mode === 'send' ? normalizeTemplateModel(model) : null
     const table = await templateTable()
     const existing = [...table.entries()]
     if (existing.length >= config.maxTemplates) throw new Error(`模板数量已达上限 ${config.maxTemplates}`)
@@ -568,20 +629,24 @@ export async function apply(ctx, config) {
     const id = randomUUID()
     const now = Date.now()
     const order = existing.reduce((m, [, r]) => Math.max(m, r.order), 0) + 1
-    const record = { ...fields, sendMode: mode, hotkey: key, order, createdAt: now, updatedAt: now }
+    const record = { ...fields, sendMode: mode, hotkey: key, model: boundModel, order, createdAt: now, updatedAt: now }
     await table.put(id, record)
     return { id, ...record }
   }
 
-  const updateTemplate = async ({ id, title, text, sendMode, hotkey } = {}) => {
+  const updateTemplate = async ({ id, title, text, sendMode, hotkey, model } = {}) => {
     if (typeof id !== 'string' || !id) throw new Error('缺少模板 id')
     const table = await templateTable()
     const current = table.get(id)
     if (current === undefined) throw new Error('模板不存在')
     const fields = validateTemplateFields(title ?? current.title, text ?? current.text)
     const key = normalizeHotkey(hotkey ?? current.hotkey)
+    const mode = normalizeMode(sendMode ?? current.sendMode)
+    // Same invariant as add: switching to fill drops any bound send model.
+    const boundModel = mode !== 'send' ? null
+      : model === undefined ? (current.model ?? null) : normalizeTemplateModel(model)
     assertHotkeyFree(table, key, id)
-    const next = { ...current, ...fields, sendMode: normalizeMode(sendMode ?? current.sendMode), hotkey: key, updatedAt: Date.now() }
+    const next = { ...current, ...fields, sendMode: mode, hotkey: key, model: boundModel, updatedAt: Date.now() }
     await table.update(id, () => next)
     return { id, ...next }
   }
@@ -608,12 +673,95 @@ export async function apply(ctx, config) {
     return { reordered: true }
   }
 
+  /** Live provider/model catalog built from the injected llm service. A provider
+   *  whose models fail to load is skipped; the other providers stay selectable.
+   *  When no provider yields a catalog the load itself failed — report CATALOG,
+   *  not MODEL_UNAVAILABLE, so the UI can distinguish the two.
+   */
+  const catalogFor = async () => {
+    const providers = ctx.llm.listProviders()
+    const groups = []
+    for (const provider of providers) {
+      try {
+        const models = await ctx.llm.listModels(provider.id)
+        groups.push({
+          id: provider.id,
+          name: provider.name,
+          models: models.map((model) => ({
+            id: model.id,
+            name: model.name,
+            ...(typeof model.description === 'string' ? { description: model.description } : {}),
+          })),
+        })
+      } catch {}
+    }
+    if (groups.length === 0) throw optimizeError('CATALOG', '模型目录加载失败')
+    return { groups }
+  }
+
+  const listCatalogModels = async () => ({ models: modelOptionsFromCatalog(await catalogFor()) })
+
+  /** If the send never starts within this window, undo the model switch. */
+  const SEND_START_TIMEOUT_MS = 30000
+
+  /**
+   * Switch the session to a template's bound model for exactly one send.
+   * The previous selection is remembered and restored when the captured send
+   * turn ends (or by cancelSend / the start timeout when no turn ever starts).
+   * Uses agent.model.select so the global default model is never written.
+   * Only one switch may be in flight per session (BUSY otherwise).
+   */
+  const beginTemplateSend = async (session, templateId) => {
+    if (typeof templateId !== 'string' || templateId === '') throw optimizeError('TEMPLATE', '缺少模板 id')
+    const table = await templateTable()
+    const template = table.get(templateId)
+    if (template === undefined) throw optimizeError('TEMPLATE', '模板不存在')
+    if (template.sendMode !== 'send') throw optimizeError('TEMPLATE', '仅直发模板支持发送模型')
+    if (template.model == null) return { switched: false }
+    const agent = ctx.agents.get(session.id)
+    if (agent === undefined) throw optimizeError('SESSION', '会话不存在或已结束')
+    const current = agent.model.current()
+    if (current === undefined) throw optimizeError('NO_ROUTE', '当前会话没有可用的模型路由')
+    // Same route: nothing to switch, the send uses the session model as-is.
+    if (sameModelRoute(current, template.model)) return { switched: false }
+    const route = normalizeModelSelection(template.model, await catalogFor())
+    if (route === null) throw optimizeError('MODEL_UNAVAILABLE', '模板绑定的模型已不可用')
+    // A second beginSend while one is in flight would restore the first send's
+    // model mid-flight, so refuse it instead of stacking switches.
+    const entry = beginSendSwitch(temporaryModel.get(session.id), current)
+    if (entry === null) throw optimizeError('BUSY', '上一次模板发送尚未结束')
+    agent.model.select(route)
+    entry.timer = setTimeout(() => {
+      if (temporaryModel.get(session.id) === entry && sendSwitchTimeout(entry) === 'restore') {
+        restoreTemplateModel(session)
+      }
+    }, SEND_START_TIMEOUT_MS)
+    temporaryModel.set(session.id, entry)
+    return { switched: true }
+  }
+
+  /** Client gave up on a switched send: restore now only if no turn started. */
+  const cancelTemplateSend = (session) => {
+    const action = sendSwitchCancel(temporaryModel.get(session.id))
+    if (action === 'restore') restoreTemplateModel(session)
+    return { restored: action === 'restore' }
+  }
+
+  /** Resolve the session named by an RPC arg, or fail with the shared code. */
+  const sessionArg = (args) => {
+    const session = typeof args?.session === 'string' ? ctx.sessions.get(args.session) : undefined
+    if (session === undefined) throw optimizeError('SESSION', '会话不存在或已结束')
+    return session
+  }
+
   const rpcMethods = {
     'templates.list': async () => ({ templates: await listTemplates() }),
     'templates.add': async (args) => ({ template: await addTemplate(args) }),
     'templates.update': async (args) => ({ template: await updateTemplate(args) }),
     'templates.remove': async (args) => removeTemplate(args),
     'templates.reorder': async (args) => reorderTemplates(args),
+    'templates.beginSend': async (args) => beginTemplateSend(sessionArg(args), args.id),
+    'templates.cancelSend': async (args) => cancelTemplateSend(sessionArg(args)),
   }
 
   /* ---- live change feed: one SSE broadcast to every connected page ---- */
@@ -724,6 +872,10 @@ export async function apply(ctx, config) {
           throw error
         }
         const method = typeof body?.method === 'string' ? body.method : ''
+        if (method === 'model.list') {
+          sendJson(res, 200, { ok: true, ...(await listCatalogModels()) })
+          return
+        }
         if (method === 'prompt.optimize') {
           const args = body.args ?? {}
           const sessionId = typeof args.session === 'string' ? args.session : ''
@@ -773,7 +925,7 @@ export async function apply(ctx, config) {
     const jsonRender = (_args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }]
     ctx.tools.register(defineTool({
       name: 'message_templates',
-      description: 'Manage the user\'s reusable message templates (shown above the composer). Each template has a sendMode: "fill" (default) fills the input box on click, "send" sends it immediately as an ordinary message. action=list returns all templates; add creates one from title+text (+optional sendMode); update changes title/text/sendMode by id; remove deletes by id. Use list before update/remove to read exact ids and current content.',
+      description: 'Manage the user\'s reusable message templates (shown above the composer). Each template has a sendMode: "fill" (default) fills the input box on click, "send" sends it immediately as an ordinary message. A send-mode template may bind a model (modelProvider+modelId) used for that one send only; the session model is restored afterwards. action=list returns all templates; add creates one from title+text (+optional sendMode); update changes title/text/sendMode by id; remove deletes by id. Use list before update/remove to read exact ids and current content.',
       parameters: {
         action: { type: 'string', required: true, description: 'One of: list, add, update, remove.' },
         id: { type: 'string', description: 'Template id (update/remove).' },
@@ -781,6 +933,8 @@ export async function apply(ctx, config) {
         text: { type: 'string', description: `Message body, 1-${MAX_TEXT_CHARS} chars (add/update).` },
         sendMode: { type: 'string', description: 'Click behavior: "fill" (default) or "send" (add/update).' },
         hotkey: { type: 'string', description: 'Optional global send hotkey, e.g. "Ctrl+Shift+1"; must include Ctrl/Alt/Meta; empty clears it (add/update).' },
+        modelProvider: { type: 'string', description: 'Provider id of the model bound to this send-mode template (add/update). Set both modelProvider and modelId to bind; pass both as empty strings to clear (follow session); omit both to keep the current binding.' },
+        modelId: { type: 'string', description: 'Model id bound to this template; requires modelProvider (add/update).' },
       },
       output: {
         schema: {
@@ -798,11 +952,17 @@ export async function apply(ctx, config) {
       },
       execute: async (args) => {
         if (!config.templatesEnabled) return { ok: false, error: '模板功能已禁用' }
+        // Both omitted keeps the binding; both empty clears it; otherwise bind.
+        const modelArg = args.modelProvider === undefined && args.modelId === undefined
+          ? undefined
+          : (args.modelProvider === '' && args.modelId === '')
+            ? null
+            : { provider: args.modelProvider ?? '', model: args.modelId ?? '' }
         try {
           switch (args.action) {
             case 'list': return { ok: true, templates: await listTemplates() }
-            case 'add': return { ok: true, template: await addTemplate(args) }
-            case 'update': return { ok: true, template: await updateTemplate(args) }
+            case 'add': return { ok: true, template: await addTemplate({ ...args, model: modelArg }) }
+            case 'update': return { ok: true, template: await updateTemplate({ ...args, model: modelArg }) }
             case 'remove': return { ok: true, ...(await removeTemplate(args)) }
             default: return { ok: false, error: `unknown action: ${args.action}` }
           }
@@ -820,6 +980,12 @@ export async function apply(ctx, config) {
     for (const id of [...pending.keys()]) abortPending(id)
     for (const controller of [...optimizePending.values()]) controller.abort()
     optimizePending.clear()
+    // Best-effort: put any session mid-one-off-send back on its original model.
+    for (const id of [...temporaryModel.keys()]) {
+      const session = ctx.sessions.get(id)
+      if (session !== undefined) restoreTemplateModel(session)
+      else dropTemporaryModel(id)
+    }
     cache.clear()
     const opening = domainPromise
     domainPromise = undefined

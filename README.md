@@ -40,6 +40,7 @@ The chip row above the composer lists your saved templates, aligned with the con
 - **Per-template click behavior** (`sendMode`):
   - `fill` (default) — click inserts the text into the input box for manual editing and sending.
   - `send` — click sends the text immediately as an ordinary message. Send-mode chips carry an ↑ arrow and a tinted border.
+- **Per-template send model**: a send-mode template can bind a model (provider/model) in the form's *Send model* dropdown (default: *Follow session*). When you click the chip or press its global hotkey, the Host temporarily switches the session to that model for exactly that one send, then restores the previous model when that send's turn ends (completed, failed, or interrupted). It never changes the main chat model or writes the global default model. The switch is bound to that send's own turn, so an unrelated turn starting or ending cannot cut it short or disarm the fallback. Only one switched send may be in flight per session; overlapping sends are refused. Switching a template back to `fill` clears its binding. The bound model shows as a badge on the row. DSH inserts its native `[model changed: …]` notices (one for the switch, one for the restore).
 - **Manage templates** popover: add, edit, reorder (↑/↓), and delete. Each row shows a 填入/发送 (Fill/Send) badge; the edit form has a segmented *On click* control.
 - **Global hotkeys**: optionally record a combo (e.g. `Ctrl+Shift+1`) in the form's
   shortcut field; pressing it sends the template app-wide, even while typing in the
@@ -59,11 +60,11 @@ The agent manages the same templates through `message_templates` (same Host oper
 | Action | Arguments | Result |
 |---|---|---|
 | `list` | — | all templates with ids, ordered |
-| `add` | `title`, `text`, optional `sendMode`, `hotkey` | the created template |
-| `update` | `id`, optional `title` / `text` / `sendMode` / `hotkey` | the updated template |
+| `add` | `title`, `text`, optional `sendMode`, `hotkey`, `modelProvider`+`modelId` | the created template |
+| `update` | `id`, optional `title` / `text` / `sendMode` / `hotkey` / `modelProvider`+`modelId` | the updated template |
 | `remove` | `id` | `{ removed: true }` |
 
-Call `list` before `update`/`remove` to read exact ids and current content. Failures return `{ ok: false, error }`.
+Call `list` before `update`/`remove` to read exact ids and current content. Failures return `{ ok: false, error }`. To bind a send model, pass both `modelProvider` and `modelId`; pass both as empty strings to clear the binding (follow session); omit both to keep the current binding.
 
 ## Installation
 
@@ -142,6 +143,7 @@ Edit the plugin row's config on its **Plugins** page, or override it in the prof
 
 - Capsule quality depends on the auxiliary model; generic answers yield generic suggestions.
 - Prompt improvement also depends on the model; it can organize a draft but cannot invent missing facts.
+- A template's bound send model affects only that one send; if the send never starts (e.g. the composer rejects it), the session switches back after 30 seconds; once the send's turn starts, the restore happens at that turn's end. On plugin reload the Host best-effort restores any session mid-switch; a failed restore is logged.
 - Quoted transcript excerpts are not supported by prompt improvement; the UI asks you to remove them first.
 - One auxiliary request per completed turn adds a small token cost (capped by `maxOutputTokens`); prompt improvement sends one request per click.
 - Cross-process live sync (two separate Host processes) is not provided; share one Host's Web URL instead.
