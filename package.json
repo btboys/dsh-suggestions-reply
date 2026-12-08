@@ -1,6 +1,6 @@
 {
   "name": "dsh-suggestions-reply",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "module",
   "description": "Follow-up reply capsules, reusable message templates, and context-aware prompt improvement for DeepSeek Harness.",
   "license": "MIT",
